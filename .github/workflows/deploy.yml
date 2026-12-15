@@ -1,18 +1,17 @@
 name: Deploy
-
 on:
-  schedule:
-    - cron: 0 2 * * *
+  push: null
+  workflow_dispatch: null
   workflow_call:
     inputs:
       channel:
         type: string
       ref:
         type: string
+      disable-terraform:
+        type: boolean
       disable-deploy:
         type: boolean
-  workflow_dispatch:
-
 env:
   AWS_ACCESS_KEY_ID: ${{ secrets.SPACES_ACCESS_KEY_ID }}
   AWS_SECRET_ACCESS_KEY: ${{ secrets.SPACES_SECRET_ACCESS_KEY }}
@@ -21,41 +20,58 @@ env:
   DIGITALOCEAN_TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN }}
   TF_VAR_cloudflare_zone_id: ${{ secrets.TF_VAR_CLOUDFLARE_ZONE_ID }}
   TF_WORKSPACE: ${{ inputs.channel || (github.ref_name == 'main' && 'nightly') || github.ref_name }}
-
 concurrency:
   group: deploy-${{ inputs.channel || github.ref_name }}
   cancel-in-progress: false
-
 jobs:
-  deploy:
+  terraform:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.ref || github.ref }}
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ inputs.ref || github.ref }}
+    - name: Set up SSH key
+      run: 'mkdir -p ~/.ssh
 
-      - name: Set up SSH key
-        run: |
-          mkdir -p ~/.ssh
-          echo "${{ secrets.DIGITALOCEAN_SSH_KEY }}" > ~/.ssh/id_ed25519
-          chmod 600 ~/.ssh/id_ed25519
+        echo "${{ secrets.DIGITALOCEAN_SSH_KEY }}" > ~/.ssh/id_ed25519
 
-      - uses: DeterminateSystems/nix-installer-action@main
-      - uses: DeterminateSystems/magic-nix-cache-action@main
+        chmod 600 ~/.ssh/id_ed25519
 
-      - name: Apply universal
-        run: nix run .#tf-universal-apply
-        env:
-          TF_WORKSPACE: default
+        '
+    - uses: DeterminateSystems/nix-installer-action@main
+    - uses: DeterminateSystems/magic-nix-cache-action@main
+    - if: inputs.disable-terraform != true
+      name: Apply universal
+      run: nix run .#tf-universal-apply
+      env:
+        TF_WORKSPACE: default
+    - if: inputs.disable-terraform != true
+      name: Apply channel
+      run: nix run .#tf-channel-apply
+    - if: inputs.disable-terraform != true
+      uses: EndBug/add-and-commit@v9
+      with:
+        message: 'chore: update terraform output'
+        default_author: github_actions
+  deploy:
+    needs: terraform
+    runs-on: ubuntu-latest
+    if: inputs.disable-deploy != true
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ inputs.ref || github.ref }}
+        submodules: true
+    - name: Set up SSH key
+      run: 'mkdir -p ~/.ssh
 
-      - name: Apply channel
-        run: nix run .#tf-channel-apply
+        echo "${{ secrets.DIGITALOCEAN_SSH_KEY }}" > ~/.ssh/id_ed25519
 
-      - uses: EndBug/add-and-commit@v9
-        with:
-          message: "chore: update terraform output"
-          default_author: github_actions
+        chmod 600 ~/.ssh/id_ed25519
 
-      - name: Deploy
-        if: inputs.disable-deploy != true
-        run: nix-shell -p deploy-rs --command "deploy .?submodules=1#unavi-server-${{ env.TF_WORKSPACE }} --skip-checks"
+        '
+    - uses: DeterminateSystems/nix-installer-action@main
+    - uses: DeterminateSystems/magic-nix-cache-action@main
+    - name: Deploy
+      run: nix-shell -p deploy-rs --command "deploy .?submodules=1#unavi-server-${{ env.TF_WORKSPACE }}
+        --skip-checks"
